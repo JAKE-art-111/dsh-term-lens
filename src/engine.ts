@@ -17,6 +17,7 @@ import {
   MAX_DOC_CHARS,
   MAX_OUTPUT_TOKENS,
   MAX_SENTENCE_CHARS,
+  MAX_SENTENCE_TOKENS,
   MAX_SOURCES,
   type TermLensConfig,
 } from './config.js'
@@ -438,18 +439,38 @@ export function createExplainEngine(ctx: HostLike, config: TermLensConfig): Expl
     return { provider: first.id, model: model.id }
   }
 
-  /** 一次完整的模型调用，返回拼接后的文本。 */
-  const callModel = async (
+  /**
+   * 挑一个「便宜的」推理档位。
+   *
+   * 这里的任务是「把词/句子整理成固定字段的 JSON」，不需要深度推理；而默认模型
+   * 可能配着 high effort —— 长句会先把整个输出预算烧在 reasoning 上，`text-delta`
+   * 一个都没有（实测就是这样失败的）。优先选 id/name 里带 minimal/low/off 的档位；
+   * 认不出来就不干预，交给模型自己的能力声明。
+   */
+  const preferCheapEffort = (controls: Record<string, unknown>, info: Record<string, unknown>): Record<string, unknown> => {
+    const reasoning = info.reasoning as { efforts?: Array<{ id?: unknown; name?: unknown }> } | undefined
+    const efforts = Array.isArray(reasoning?.efforts) ? reasoning.efforts : []
+    const cheap = efforts.find((effort) => {
+      const label = `${String(effort?.id ?? '')} ${String(effort?.name ?? '')}`.toLowerCase()
+      return /\b(minimal|low|off|none|fast)\b/.test(label) || label.includes('最小') || label.includes('低')
+    })
+    const id = typeof cheap?.id === 'string' && cheap.id !== '' ? cheap.id : undefined
+    return id === undefined ? controls : { ...controls, reasoningEffort: id }
+  }
+
+  /** 一次模型调用（单次尝试）：返回文本与终止原因。 */
+  const runModel = async (
     route: { provider: string; model: string },
     system: string,
     user: string,
     signal: AbortSignal,
     maxTokens: number,
-  ): Promise<string> => {
-    const call = await llm().prepareCall({ provider: route.provider, model: route.model, maxTokens }, signal)
+  ): Promise<{ text: string; finishKind: string }> => {
+    const call = await llm().prepareCall({ provider: route.provider, model: route.model, maxTokens }, signal, preferCheapEffort)
     const messages = [{ role: 'user', content: [{ type: 'text', text: user }] }]
     let text = ''
     let failure: string | null = null
+    let finishKind = 'unknown'
     for await (const chunk of call.stream({ ...call.config, messages, system, signal })) {
       if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
         text += chunk.text
@@ -457,14 +478,45 @@ export function createExplainEngine(ctx: HostLike, config: TermLensConfig): Expl
       }
       if (chunk.type === 'finish') {
         const reason = chunk.reason as { kind?: string; failure?: { message?: string } } | undefined
+        finishKind = typeof reason?.kind === 'string' ? reason.kind : finishKind
         if (reason?.kind === 'error' || reason?.kind === 'aborted') {
           failure = reason.failure?.message ?? '模型调用被中断'
         }
       }
     }
-    if (failure !== null) throw new Error(failure)
-    if (text.trim() === '') throw new Error('模型没有返回任何文本')
-    return text
+    if (failure !== null) {
+      reportInternal('model call failed', failure)
+      throw new Error('模型调用失败')
+    }
+    return { text, finishKind }
+  }
+
+  /**
+   * 一次完整的模型调用，返回拼接后的文本（空输出时自适应重试一次）。
+   *
+   * 真实踩到的坑：模型配着较高 reasoning effort 时，长句会先把输出预算烧在
+   * reasoning 上，`finish` 是 `max-tokens` 而 `text-delta` 一个都没有。这里先按
+   * 便宜档位压制推理，仍为空则把预算翻倍重试一次；两者都空才报错，且报错文案
+   * 是可公开的（引导用户点「重新生成」）。
+   */
+  const callModel = async (
+    route: { provider: string; model: string },
+    system: string,
+    user: string,
+    signal: AbortSignal,
+    maxTokens: number,
+  ): Promise<string> => {
+    let budget = maxTokens
+    for (let attempt = 1; ; attempt += 1) {
+      const { text, finishKind } = await runModel(route, system, user, signal, budget)
+      if (text.trim() !== '') return text
+      reportInternal('empty model output', { provider: route.provider, model: route.model, attempt, budget, finishKind })
+      if (attempt >= 2) break
+      // 预算被 reasoning 吃光时翻倍；其它原因也重试一次，但不再加预算。
+      if (finishKind === 'max-tokens') budget = Math.min(MAX_OUTPUT_TOKENS * 3, budget * 2)
+      signal.throwIfAborted()
+    }
+    throw inputError('模型没有返回内容，请点「重新生成」再试一次')
   }
 
   /** 检索资料：先 search，再按可信域名抓最多两篇正文。 */
@@ -660,7 +712,7 @@ export function createExplainEngine(ctx: HostLike, config: TermLensConfig): Expl
       signal.throwIfAborted()
       const outputLang: 'zh' | 'en' = input.outputLang === 'en' ? 'en' : 'zh'
       const prompt = buildSentencePrompt(text, outputLang)
-      const raw = await callModel(model, prompt.system, prompt.user, signal, MAX_OUTPUT_TOKENS)
+      const raw = await callModel(model, prompt.system, prompt.user, signal, MAX_SENTENCE_TOKENS)
       return toSentenceResult(text, truncated, model, raw, startedAt)
     },
     async explain(input: ExplainInput): Promise<ExplainResult> {

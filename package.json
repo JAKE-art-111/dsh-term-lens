@@ -1,6 +1,6 @@
 {
   "name": "dsh-term-lens",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "名词放大镜 — a floating magnifier widget plus explain_term / explain_plain model tools for DeepSeek Harness: plain-language definitions and sentence re-writes with optional web verification.",
   "type": "module",
   "keywords": [

@@ -471,6 +471,7 @@ export function apply(ctx: ContextLike, rawConfig: unknown): void {
                 ok: false,
                 code: 'EXPLAIN_FAILED',
                 error: publicErrorMessage(error, '解释失败，请稍后重试'),
+
               })
             }
           },

@@ -55,8 +55,20 @@ export const MAX_SENTENCE_CHARS = 1200
 export const CARD_KINDS = ['term', 'sentence'] as const
 /** explain 请求体上限（字节）。 */
 export const MAX_BODY_BYTES = 32 * 1024
-/** 模型单次回答的 token 上限。 */
-export const MAX_OUTPUT_TOKENS = 1100
+/**
+ * 模型单次回答的 token 上限（名词模式）。
+ *
+ * 卡片内容（定义/用途/相关概念/例子）最多几百 token，1400 留出余量：
+ * 有些模型会先产出 reasoning，预算太小会一个 `text-delta` 都不剩（实测踩过）。
+ * 真正省钱靠的是「默认不联网 + 历史复用 + 低推理档位」，不是把这里卡得更小。
+ */
+export const MAX_OUTPUT_TOKENS = 1400
+
+/**
+ * 一句话模式的输出上限：结论 + 复述 + 最多 4 个术语 + 类比，本来就更长；
+ * 而且长句会先消耗 reasoning。给足一次到位，比「先失败再翻倍重试」便宜也更快。
+ */
+export const MAX_SENTENCE_TOKENS = MAX_OUTPUT_TOKENS * 2
 /** 一次解释的总超时（毫秒）。 */
 export const EXPLAIN_TIMEOUT_MS = 60_000
 

@@ -398,6 +398,32 @@ await test('错误信息：引擎的联网失败 note 不再拼接原始错误',
   assert.ok(lines.some((line) => line.includes('search.internal')), '细节必须留在 Host 日志里，便于排查')
 })
 
+await test('模型空输出：给可公开的提示，而不是 500 或静默空卡片', async () => {
+  // 真实踩到的场景：默认档位 reasoning 把输出预算吃光，一个 text-delta 都没有。
+  let attempts = 0
+  const emptyLlm = {
+    prepareCall: (config) => {
+      attempts += 1
+      return Promise.resolve({
+        config: { provider: config.provider, model: config.model, maxTokens: config.maxTokens },
+        stream: () => (async function* () { yield { type: 'finish', reason: { kind: 'max-tokens' } } })(),
+      })
+    },
+    listProviders: () => [{ id: 'p', name: 'P' }],
+    listModels: async () => [{ id: 'm', name: 'M' }],
+  }
+  const engine = createExplainEngine(fakeCtx({ selection: { llm: emptyLlm } }), normalizeConfig({}))
+  const { lines } = await captureLogs(async () => {
+    await assert.rejects(() => engine.explain({ term: 'HTTP' }), (error) => {
+      assert.equal(error.expose, true, '空输出是可公开的输入/使用类问题')
+      assert.match(error.message, /重新生成/)
+      return true
+    })
+  })
+  assert.equal(attempts, 2, '空输出应自适应重试一次（max-tokens 时预算翻倍）')
+  assert.ok(lines.some((line) => line.includes('empty model output')), '空输出也要留日志')
+})
+
 // ── 一句话大白话 ────────────────────────────────────────────────────────
 const sentenceJson = (fields = {}) =>
   JSON.stringify({
