@@ -7,7 +7,7 @@
 # 下面的 config 就是插件 Config Schema 的完整默认值，可以只保留想改的字段。
 - insert:
     - id: term-lens
-      name: '@local/term-lens'
+      name: 'dsh-term-lens'
       config:
         widget:
           position: bottom-right      # bottom-right | bottom-left | top-right | top-left

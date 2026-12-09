@@ -24,7 +24,7 @@ declare const setTimeout: (fn: () => void, ms: number) => number
 declare const clearTimeout: (id: number) => void
 
 window.__ModuleLoader__.load({
-  id: '@local/term-lens',
+  id: 'dsh-term-lens',
   factory(require: (id: string) => any) {
     const React = require('react')
     const h = React.createElement

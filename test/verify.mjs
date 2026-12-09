@@ -423,7 +423,7 @@ await test('客户端 bundle：工厂可执行、apply 注册可重复挂载并�
   const React = { createElement: () => null, useState: () => [undefined, () => {}], useEffect: () => {}, useMemo: (fn) => fn(), useRef: (value) => ({ current: value }), useCallback: (fn) => fn, Fragment: 'Fragment' }
   const sandbox = new Function('window', 'document', 'console', 'setTimeout', 'clearTimeout', source)
   sandbox(win, doc, console, () => 0, () => {})
-  assert.equal(definition.id, '@local/term-lens')
+  assert.equal(definition.id, 'dsh-term-lens')
   const plugin = definition.factory(() => React)
   assert.deepEqual(plugin.inject, ['slots'])
   assert.equal(typeof plugin.apply, 'function')

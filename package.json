@@ -1,9 +1,20 @@
 {
-  "name": "@local/term-lens",
+  "name": "dsh-term-lens",
   "version": "1.0.0",
-  "private": true,
-  "description": "名词放大镜 — a floating magnifier widget plus an explain_term model tool for the DeepSeek Harness Web UI.",
+  "description": "名词放大镜 — a floating magnifier widget plus explain_term / explain_plain model tools for DeepSeek Harness: plain-language definitions and sentence re-writes with optional web verification.",
   "type": "module",
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "explain",
+    "glossary",
+    "plain-language",
+    "learning",
+    "widget"
+  ],
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
@@ -21,7 +32,20 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
-    "verify": "node test/verify.mjs"
+    "verify": "node test/verify.mjs",
+    "prepack": "node build.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JAKE-art-111/dsh-term-lens.git"
+  },
+  "homepage": "https://github.com/JAKE-art-111/dsh-term-lens#readme",
+  "bugs": {
+    "url": "https://github.com/JAKE-art-111/dsh-term-lens/issues"
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.2 <0.4.0-0"
   },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },

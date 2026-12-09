@@ -7,7 +7,7 @@
 
 同时注册两个模型工具 `explain_term` / `explain_plain`，让 Agent 在对话里也能主动解释名词、或把话讲成人话 —— 面板与工具共用同一套引擎。
 
-- 插件名：`term-lens`（包名 `@local/term-lens`）
+- 插件名：`term-lens`（包名 `dsh-term-lens`）
 - 形态：Cordis 函数插件（Host 半边）+ Web Client 半边（`shell.overlay` 浮层）
 - 依赖：`ctx.tools`、`ctx.llm` 为硬依赖；`webServer` 用 `ctx.inject` 子 fiber；`connection` / `web` / `agentDefaultModel` 全部可选、缺失即降级
 - 不接外部 API、不保存任何密钥：联网能力来自环境里已注册的 `ctx.web`（例如 **dsh-free-search**）
@@ -93,7 +93,7 @@ dsh plugin --profile web add <本仓库路径>      # 以 link 方式进入 prof
 等价于在会话内调用 Plugin Manager 的 `install_bundle`。装完刷新 Web UI 即可看到右下角的放大镜。卸载：
 
 ```bash
-dsh plugin --profile web remove @local/term-lens
+dsh plugin --profile web remove dsh-term-lens
 ```
 
 ### 2. 本地调试（`--patch` overlay）
@@ -126,7 +126,7 @@ node build.mjs
 
 ```yaml
 - id: term-lens
-  name: '@local/term-lens'
+  name: 'dsh-term-lens'
   config:
     widget: { position: bottom-right, opacity: 0.7, size: medium }
     lang: { default: zh-en }
