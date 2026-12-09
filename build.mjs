@@ -19,6 +19,7 @@ const root = dirname(fileURLToPath(import.meta.url))
 const UNITS = [
   { from: 'src/config.ts', to: 'lib/config.js' },
   { from: 'src/schema.ts', to: 'lib/schema.js' },
+  { from: 'src/guard.ts', to: 'lib/guard.js' },
   { from: 'src/engine.ts', to: 'lib/engine.js' },
   { from: 'src/host.ts', to: 'lib/index.js' },
   { from: 'src/client.ts', to: 'lib/client.js' },

@@ -515,6 +515,23 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
+    /**
+     * 只有当 URL 的协议是 http/https 时才允许它成为 `href`。
+     *
+     * 来源 URL 来自搜索提供方（第三方数据）。`javascript://host/%0Acode` 能被 WHATWG
+     * 解析出非空 hostname，所以「域名非空」不足以防住它；React 18 也不会为 href 做协议
+     * 白名单。这里返回原值或空串，调用方据此决定渲染 `<a>` 还是纯文本。
+     */
+    function safeHttpUrl(url: unknown): string {
+      if (typeof url !== 'string' || url.trim() === '') return ''
+      try {
+        const parsed = new URL(url)
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? url : ''
+      } catch {
+        return ''
+      }
+    }
+
     // ── 卡片：一句话大白话 ──────────────────────────────────────────────
     function SentenceCard(props: any): any {
       const { result, t, onTerm, onFavorite, favorited } = props
@@ -662,14 +679,18 @@ window.__ModuleLoader__.load({
             ? h(
                 'ul',
                 { className: 'tl-sources' },
-                ...result.web.sources.map((source: ExplainSource) =>
-                  h(
+                ...result.web.sources.map((source: ExplainSource) => {
+                  const href = safeHttpUrl(source.url)
+                  return h(
                     'li',
-                    { key: source.url, className: 'tl-source', title: source.url },
-                    h('a', { href: source.url, target: '_blank', rel: 'noreferrer noopener' }, source.domain),
+                    { key: source.url, className: 'tl-source', title: href !== '' ? href : source.domain },
+                    // 协议不安全时只渲染域名文本，绝不生成可点击的 href。
+                    href !== ''
+                      ? h('a', { href, target: '_blank', rel: 'noreferrer noopener' }, source.domain)
+                      : h('span', null, source.domain),
                     source.title ? ` — ${source.title}` : '',
-                  ),
-                ),
+                  )
+                }),
               )
             : null,
         ),
@@ -905,7 +926,12 @@ window.__ModuleLoader__.load({
           lines.push(`- ${t('confidence')}: ${item.confidence}｜${item.web && item.web.verified ? t('verified') : (item.web && item.web.note) || t('offline')}`)
           if (item.web && item.web.sources && item.web.sources.length) {
             lines.push(`- ${t('sources')}:`)
-            for (const source of item.web.sources) lines.push(`  - [${source.domain}](${source.url})${source.title ? ` — ${source.title}` : ''}`)
+            for (const source of item.web.sources) {
+              const href = safeHttpUrl(source.url)
+              // 导出的笔记同样不写入非 http(s) 链接，避免把 javascript: 落进 Markdown。
+              const label = href !== '' ? `[${source.domain}](${href})` : source.domain
+              lines.push(`  - ${label}${source.title ? ` — ${source.title}` : ''}`)
+            }
           }
           lines.push('')
         }

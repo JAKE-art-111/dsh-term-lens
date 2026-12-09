@@ -291,7 +291,7 @@ Prompt 里的硬约束：先讲事再讲词；**数字、条件、否定、因�
 ### 9.1 离线用例（随包提供）
 
 ```bash
-node test/verify.mjs     # 24 passed
+node test/verify.mjs     # 31 passed
 ```
 
 覆盖：配置默认值（含默认 `off`）与非法值夹取、JSON 提取（围栏/尾随逗号）、域名判定、HTML 粗化、名词归一化、
@@ -299,8 +299,11 @@ node test/verify.mjs     # 24 passed
 `off` + `with_web:false`、检索失败降级、无 llm 的报错、
 **默认 off 时一次查询只有一次模型调用**、**显式 with_web 才产生第 2 次调用**、
 一句话模式的 Prompt 契约/原文截断/结果解析/术语最多 4 个与脏数据丢弃/纯文本回退/单次调用不检索、
-`context` 从请求一路带到 Prompt、以及客户端 bundle
-「工厂可执行 / apply 注册 7 个 effect / 全部释放 / 卸载后不留 document 监听 / 反复挂载不累积」。
+`context` 从请求一路带到 Prompt、
+**信任栅栏 fail-closed（connection 缺失 → 503，而不是放行）**、
+**URL 协议白名单（`javascript:` / `data:` / `vbscript:` / `file:` 全部丢弃，且不被抓取）**、
+**错误信息脱敏（原始 message 只进 Host 日志，客户端拿固定文案）**、
+以及客户端 bundle「工厂可执行 / apply 注册 7 个 effect / 全部释放 / 卸载后不留 document 监听 / 反复挂载不累积」。
 
 ### 9.2 真实 Web UI 联调（本机实测）
 
@@ -365,6 +368,19 @@ recomposition —— 在这段话里，它指插件或模块运行时重新组�
 > 复现要点：若在浏览器里打开 `http://127.0.0.1:<port>/` 得到 `dsh web authentication required`，
 > 说明缺少浏览器会话 cookie —— 请使用 `dsh web` 打印的带 `?token=` 的地址打开一次。
 
+### 9.4 安全修复记录（来自 monkeyscan 静态扫描）
+
+扫描报告 5 条，归为 3 类真实缺陷，全部已修 + 已加回归用例：
+
+| 报告要点 | 修复 | 用例 |
+| --- | --- | --- |
+| 信任栅栏 fail-open：`connection` 缺失时放行，`/explain` 变成匿名计费入口、`/config` 泄露运行时配置（4 条报告同一根因） | 路由 fiber 硬依赖 `webServer + connection`；`decideFence()` 缺失即 503、异常即 403 | 「信任栅栏：connection 缺失时拒绝」「透传 requestRejection，抛错时拒绝」 |
+| DOM XSS：搜索结果 URL 未校验协议就进 `<a href>`，`javascript://host/%0Acode` 可执行 | 引擎侧 `isSafeHttpUrl()` 丢弃非 http(s) 来源（且不抓取）；客户端渲染 href 前二次校验，不安全则纯文本；导出 Markdown 同步 | 「URL 协议白名单」「引擎丢弃非 http(s) 来源」「客户端不再把 source.url 直接塞进 href」 |
+| 信息泄露：原始 `error.message` 进 400/502 响应体和 `web.note` | Host 只回固定文案 + `code`，细节进日志；`web.note` 改为固定字符串；输入类错误用 `expose` 标记放行 | 「错误信息：只放行输入类错误」「引擎的联网失败 note 不再拼接原始错误」 |
+
+实测（修复后、真实 Host）：无 cookie `401`、跨站 `Origin` `403`、`web.sources` 全部为 `https:`、
+超长名词返回 `502 {"code":"EXPLAIN_FAILED","error":"名词过长（上限 80 字符）"}`（输入类文案保留、内部细节不外发）。
+
 ---
 
 ## 十、工程质量
@@ -376,9 +392,19 @@ recomposition —— 在这段话里，它指插件或模块运行时重新组�
 - **幂等**：每次 `apply` 注册的条目数恒定，单测连续挂载/卸载两轮验证「注册点不累积、监听器归零」。
 - **不做硬依赖**：`inject` 只有 `tools`、`llm`；`webServer` 走 `ctx.inject`；`connection`/`web`/`agentDefaultModel`
   用 `ctx.get()` 读并各自降级 —— 没装 free-search 也有完整的第一层体验。
-- **安全**：两条路由都先过 `ctx.connection.requestRejection(req)`（Host/Origin 校验 + 浏览器令牌认证，
-  实测无 cookie 返回 401、未知路径 404 落到 SPA fallback）；请求体限 32 KiB、只接受 `application/json`；
-  检索内容视为不可信输入并用边界包裹。
+- **安全（fail closed，不是 fail open）**：
+  - 两条路由注册在 `ctx.inject(['webServer', 'connection'], …)` 子 fiber 里 —— **信任栅栏是硬依赖**，
+    没有 `connection` 就不注册路由，而不是「没有鉴权就当无需鉴权」。
+  - 判定抽成纯函数 `src/guard.ts` `decideFence()`：服务缺失 → **503**、`requestRejection` 抛错或返回非数字 → **403**，
+    每条分支都有单测。
+  - 每个请求仍先过 `ctx.connection.requestRejection(req)`（Host/Origin 校验 + 浏览器令牌认证）；实测无 cookie 401、
+    跨站 Origin 403、未知路径 404 落 SPA fallback。
+  - 请求体限 32 KiB、只接受 `application/json`。
+- **来源 URL 走协议白名单**：搜索结果里的 `javascript:` / `data:` / `vbscript:` / `file:` 一律丢弃（引擎侧不展示、不抓取），
+  客户端渲染 `href` 前再做一次 `http/https` 校验 —— 不安全的来源只显示域名纯文本；导出的 Markdown 同样不写入非 http(s) 链接。
+  只靠「域名非空」是不够的：`javascript://host/%0Acode` 也能解析出非空 hostname。
+- **错误信息脱敏**：上游 provider / 检索的原始 `message`（主机名、URL、状态码、配置提示）只写 Host 日志
+  （`console.error('[term-lens] …')`），HTTP 响应只给固定文案 + `code`；输入校验类错误（如「名词过长」）打 `expose` 标记后才原样返回。
 - **不重复计费**：历史复用 + 会话记忆 + 单飞，避免同一问题被算两次。
 - **无密钥**：源码与配置里没有任何 API key。
 - **注释**：每个模块头部说明职责与设计取舍，关键分支（降级、解析容错、去重译文、复用判定）都有行内注释。

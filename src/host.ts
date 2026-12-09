@@ -3,10 +3,10 @@
  *
  * 职责：
  * 1. 两条 Web 路由（`POST /term-lens/explain`、`GET /term-lens/config`）给
- *    Web UI 挂件用，同样经过 harness 的 connection 信任栅栏；
- * 2. 一个模型工具 `explain_term`，让 Agent 在对话里主动解释名词。
+ *    Web UI 挂件用，必须先过 harness 的 connection 信任栅栏；
+ * 2. 两个模型工具（`explain_term` / `explain_plain`），让 Agent 在对话里也能
+ *    解释名词、把话讲成人话。
  *
- * 两条入口都调用同一个 `createExplainEngine()`，不存在两套逻辑。
  * 所有注册都通过 `ctx.effect(...)` / `ctx.inject(...)` 完成，卸载时由
  * Cordis 自动清理，反复挂载/卸载不会重复注册。
  */
@@ -21,19 +21,21 @@ import {
   type TermLensConfig,
 } from './config.js'
 import { Config } from './schema.js'
-import { createExplainEngine, errorText, normalizeSentence, normalizeTerm, type ExplainResult, type SentenceResult } from './engine.js'
+import { createExplainEngine, normalizeSentence, normalizeTerm, publicErrorMessage, type ExplainResult, type SentenceResult } from './engine.js'
+import { decideFence, type TrustFenceLike } from './guard.js'
 
 /** Cordis 函数插件名。 */
 export const name = 'term-lens'
 
 /**
- * 硬依赖只有工具注册表与模型服务：`explain_term` 在没有 Web 的
- * composition 里依然可用。Web 路由放在 `ctx.inject(['webServer'], ...)`
- * 的子 fiber 里，没有 Web 载具时自动不激活。
+ * 硬依赖只有工具注册表与模型服务：两个工具在没有 Web 的 composition 里依然可用。
  *
- * 可选能力（`connection` 信任栅栏、`web` 联网检索、`agentDefaultModel`
- * 默认模型）一律用 `ctx.get()` 读取并在缺失时降级 —— 不对 free-search
- * 之类的 bundle 做硬依赖。
+ * Web 路由放在 `ctx.inject(['webServer', 'connection'], ...)` 的子 fiber 里：
+ * **信任栅栏是硬依赖**，没有 connection 就不注册路由 —— 这是「构造上 fail closed」，
+ * 比在 handler 里判断更可靠（计费模型调用与出站抓取不该存在无鉴权的入口）。
+ *
+ * `web`（联网检索）与 `agentDefaultModel`（默认模型）用 `ctx.get()` 机会式读取并
+ * 在缺失时降级 —— 不对 free-search 之类的 bundle 做硬依赖。
  */
 export const inject = ['tools', 'llm']
 
@@ -82,6 +84,12 @@ function sendMethodNotAllowed(res: HttpResponseLike, allow: string): void {
   res.statusCode = 405
   res.setHeader('allow', allow)
   res.end()
+}
+
+/** 内部错误只写 Host 日志：原始 message 可能含主机名、URL、状态码或配置提示。 */
+function logInternal(scope: string, error: unknown): void {
+  if (typeof console === 'undefined' || typeof console.error !== 'function') return
+  console.error(`[term-lens] ${scope}:`, error)
 }
 
 /** 读取有上限的请求体；超限返回 `null`。 */
@@ -363,22 +371,20 @@ export function apply(ctx: ContextLike, rawConfig: unknown): void {
     'term-lens: tool explain_plain',
   )
 
-  // ── Web 半边的两条路由（没有 webServer 的 composition 自动不激活）────────
-  ctx.inject(['webServer'], (webCtx) => {
+  // ── Web 半边的两条路由 ────────────────────────────────────────────────
+  // `connection` 是硬依赖：没有信任栅栏就不注册路由（fail closed by construction）。
+  ctx.inject(['webServer', 'connection'], (webCtx) => {
     const webServer = webCtx.get('webServer') as { register(route: WebRouteLike): () => void }
 
-    /** connection 信任栅栏：Host/Origin 校验（防 DNS rebinding / 跨站调用）+ 浏览器令牌认证。 */
+    /**
+     * connection 信任栅栏：Host/Origin 校验（防 DNS rebinding / 跨站调用）+ 浏览器令牌认证。
+     * 判定本身抽在 `guard.ts`（纯函数、可单测）：服务缺失一律 503，绝不静默放行。
+     */
     const rejected = (req: HttpRequestLike, res: HttpResponseLike): boolean => {
-      const connection = webCtx.get('connection') as { requestRejection(request: unknown): number | undefined } | undefined
-      if (!connection) return false
-      let status: number | undefined
-      try {
-        status = connection.requestRejection(req)
-      } catch {
-        status = 403
-      }
-      if (status === undefined) return false
-      res.statusCode = status
+      const connection = webCtx.get('connection') as TrustFenceLike | undefined
+      const decision = decideFence(connection, req)
+      if (!decision.reject) return false
+      res.statusCode = decision.status ?? 403
       res.end()
       return true
     }
@@ -428,7 +434,9 @@ export function apply(ctx: ContextLike, rawConfig: unknown): void {
             try {
               text = await readBoundedBody(req)
             } catch (error) {
-              sendJson(res, 400, { ok: false, error: `请求体读取失败：${errorText(error)}` })
+              // 细节只进 Host 日志；回给浏览器的只有固定文案。
+              logInternal('explain: request body unreadable', error)
+              sendJson(res, 400, { ok: false, error: '请求体读取失败' })
               return
             }
             if (text === null) {
@@ -457,7 +465,13 @@ export function apply(ctx: ContextLike, rawConfig: unknown): void {
               })
               sendJson(res, 200, { ok: true, result })
             } catch (error) {
-              sendJson(res, 502, { ok: false, error: errorText(error) })
+              // 输入校验类错误可以原样回给用户；上游 provider / 检索的原始 message 不外发。
+              logInternal('explain failed', error)
+              sendJson(res, 502, {
+                ok: false,
+                code: 'EXPLAIN_FAILED',
+                error: publicErrorMessage(error, '解释失败，请稍后重试'),
+              })
             }
           },
         }),

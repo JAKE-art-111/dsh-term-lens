@@ -182,19 +182,19 @@ function withDeadline(signal: AbortSignal | undefined, ms: number): AbortSignal 
 
 /** 归一化一个名词：去首尾空白、压掉换行、限制长度。 */
 export function normalizeTerm(raw: unknown): string {
-  if (typeof raw !== 'string') throw new Error('term 必须是字符串')
+  if (typeof raw !== 'string') throw inputError('名词必须是字符串')
   const term = raw.replace(/\s+/g, ' ').trim()
-  if (term.length === 0) throw new Error('名词不能为空')
-  if (term.length > 80) throw new Error('名词过长（上限 80 字符）')
+  if (term.length === 0) throw inputError('名词不能为空')
+  if (term.length > 80) throw inputError('名词过长（上限 80 字符）')
   return term
 }
 
 /** 归一化一段原文：压掉多余空白与换行，超长截断。 */
 export function normalizeSentence(raw: unknown): { text: string; truncated: boolean } {
-  if (typeof raw !== 'string') throw new Error('text 必须是字符串')
+  if (typeof raw !== 'string') throw inputError('原文必须是字符串')
   const flat = raw.replace(/\s+/g, ' ').trim()
-  if (flat.length === 0) throw new Error('原文不能为空')
-  if (flat.length < 2) throw new Error('原文太短，至少 2 个字符')
+  if (flat.length === 0) throw inputError('原文不能为空')
+  if (flat.length < 2) throw inputError('原文太短，至少 2 个字符')
   if (flat.length > MAX_SENTENCE_CHARS) {
     return { text: `${flat.slice(0, MAX_SENTENCE_CHARS)}…`, truncated: true }
   }
@@ -208,6 +208,50 @@ export function domainOf(url: string): string {
   } catch {
     return ''
   }
+}
+
+/**
+ * 这个 URL 能否安全地当作可点击链接 / 可抓取地址。
+ *
+ * 只放行 `http:` 与 `https:`。搜索结果是第三方数据：`javascript://host/%0Acode`
+ * 这类负载用 WHATWG 解析器也能得到非空 hostname，光靠「域名非空」过滤会漏过去，
+ * 一旦渲染成 `<a href>` 就会在页面源里执行脚本。协议白名单必须在**两端**都做：
+ * 引擎（进 sources 之前）与客户端（渲染 href 之前）。
+ */
+export function isSafeHttpUrl(url: unknown): boolean {
+  if (typeof url !== 'string' || url.trim() === '') return false
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 面向客户端的错误文案：只放行**我们自己判定为可公开**的输入类错误。
+ *
+ * 上游 provider / web 服务的原始 `message` 可能带主机名、URL、状态码与配置提示，
+ * 直接回给浏览器就是信息泄露。可公开的错误由 `inputError()` 打标记，其余一律用
+ * 兜底文案，原文只进服务端日志。
+ */
+export function publicErrorMessage(error: unknown, fallback: string): string {
+  const exposed = typeof error === 'object' && error !== null ? (error as { expose?: unknown }).expose : undefined
+  if (exposed === true && error instanceof Error && error.message.trim() !== '') return error.message
+  return fallback
+}
+
+/** 构造一个「可以原样展示给用户」的错误（只用于输入校验类问题）。 */
+function inputError(message: string): Error {
+  const error = new Error(message)
+  ;(error as Error & { expose?: boolean }).expose = true
+  return error
+}
+
+/** 把内部错误记到 Host 日志；文案本身不外发。 */
+function reportInternal(scope: string, error: unknown): void {
+  if (typeof console === 'undefined' || typeof console.error !== 'function') return
+  console.error(`[term-lens] ${scope}:`, error)
 }
 
 /** 该域名是否命中可信域名列表（后缀匹配）。 */
@@ -443,10 +487,14 @@ export function createExplainEngine(ctx: HostLike, config: TermLensConfig): Expl
     try {
       search = await service.search({ query, maxResults: 6 }, signal)
     } catch (error) {
-      return { ok: false, sources: [], evidence: '', note: `未联网核验（检索失败：${errorText(error)}）` }
+      // 细节只进 Host 日志：检索失败的原始 message 可能带主机名/状态码。
+      reportInternal('web search failed', error)
+      return { ok: false, sources: [], evidence: '', note: '未联网核验（检索失败）' }
     }
     const trusted = config.webVerify.trusted_domains
     const ranked = [...search.sources]
+      // 第三方来源：先做协议白名单，再算域名。丢掉 javascript:/data: 之类的负载。
+      .filter((source) => isSafeHttpUrl(source.url))
       .map((source) => ({ ...source, domain: domainOf(source.url) }))
       .filter((source) => source.domain !== '')
       .sort((a, b) => Number(isTrustedDomain(b.domain, trusted)) - Number(isTrustedDomain(a.domain, trusted)))
@@ -654,7 +702,8 @@ export function createExplainEngine(ctx: HostLike, config: TermLensConfig): Expl
         if (second.plain_text === null) result = second
         else result.web = { verified: true, sources: evidence.sources, note: evidence.note }
       } catch (error) {
-        result.web = { verified: false, sources: evidence.sources, note: `联网补充失败：${errorText(error)}` }
+        reportInternal('grounded pass failed', error)
+        result.web = { verified: false, sources: evidence.sources, note: '联网补充失败' }
       }
       return result
     },

@@ -24,10 +24,13 @@ import {
   domainOf,
   extractJsonObject,
   htmlToText,
+  isSafeHttpUrl,
   isTrustedDomain,
   normalizeSentence,
   normalizeTerm,
+  publicErrorMessage,
 } from '../lib/engine.js'
+import { decideFence } from '../lib/guard.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 let passed = 0
@@ -41,6 +44,19 @@ async function test(name, fn) {
   } catch (error) {
     console.error(`  FAIL ${name}`)
     throw error
+  }
+}
+
+/** 捕获 console.error：断言「细节进日志、不外发」两侧都成立。 */
+async function captureLogs(fn) {
+  const original = console.error
+  const lines = []
+  console.error = (...args) => lines.push(args.map((a) => (a instanceof Error ? a.message : String(a))).join(' '))
+  try {
+    const value = await fn()
+    return { value, lines }
+  } finally {
+    console.error = original
   }
 }
 
@@ -293,6 +309,93 @@ await test('第二层：检索失败时静默降级，保留第一层结果', as
 await test('失败：没有 llm 服务时给出清晰错误', async () => {
   const engine = createExplainEngine(fakeCtx({}), normalizeConfig({}))
   await assert.rejects(() => engine.explain({ term: 'HTTP' }), /llm/)
+})
+
+// ── 安全：信任栅栏 fail-closed / URL 协议白名单 / 错误信息脱敏 ────────────
+await test('信任栅栏：connection 缺失时拒绝（fail closed），而不是放行', () => {
+  // 这正是扫描报告 10cbc / 7f560 / 816a5 的核心：缺服务不能等于无需认证。
+  assert.deepEqual(decideFence(undefined, {}), { reject: true, status: 503 })
+  assert.deepEqual(decideFence(null, {}), { reject: true, status: 503 })
+  assert.deepEqual(decideFence({}, {}), { reject: true, status: 503 }, '方法缺失也视为不可用')
+})
+
+await test('信任栅栏：透传 requestRejection，抛错时拒绝', () => {
+  assert.deepEqual(decideFence({ requestRejection: () => undefined }, {}), { reject: false })
+  assert.deepEqual(decideFence({ requestRejection: () => 401 }, {}), { reject: true, status: 401 })
+  assert.deepEqual(decideFence({ requestRejection: () => 403 }, {}), { reject: true, status: 403 })
+  assert.deepEqual(decideFence({ requestRejection: () => { throw new Error('boom') } }, {}), { reject: true, status: 403 })
+  assert.deepEqual(decideFence({ requestRejection: () => 'oops' }, {}), { reject: true, status: 403 }, '非数字状态码一律 403')
+})
+
+await test('URL 协议白名单：只放行 http/https', () => {
+  assert.equal(isSafeHttpUrl('https://zh.wikipedia.org/wiki/HTTP'), true)
+  assert.equal(isSafeHttpUrl('http://example.com/a'), true)
+  assert.equal(isSafeHttpUrl('HTTPS://EXAMPLE.COM/A'), true)
+  // 扫描报告的 PoC：hostname 非空，但协议是 javascript:
+  assert.equal(isSafeHttpUrl('javascript://evil.example/%0Aalert(document.domain)'), false)
+  assert.equal(isSafeHttpUrl('JavaScript:alert(1)'), false)
+  assert.equal(isSafeHttpUrl('data:text/html;base64,PHNjcmlwdD4='), false)
+  assert.equal(isSafeHttpUrl('vbscript:msgbox(1)'), false)
+  assert.equal(isSafeHttpUrl('file:///C:/Windows/win.ini'), false)
+  assert.equal(isSafeHttpUrl(''), false)
+  assert.equal(isSafeHttpUrl(undefined), false)
+  assert.equal(isSafeHttpUrl('not a url'), false)
+})
+
+await test('XSS：引擎丢弃非 http(s) 来源，既不展示也不抓取', async () => {
+  const llm = scriptedLlm([modelJson({ confidence: 'low' }), modelJson({ definition: '联网后的定义' })])
+  const fetched = []
+  const web = {
+    search: () =>
+      Promise.resolve({
+        sources: [
+          { url: 'javascript://evil.example/%0Aalert(document.domain)', title: 'poisoned' },
+          { url: 'https://zh.wikipedia.org/wiki/HTTP', title: 'HTTP - 维基百科', snippet: '超文本传输协议' },
+          { url: 'data:text/html,<script>alert(1)</script>', title: 'data' },
+        ],
+        truncated: false,
+      }),
+    fetch: (request) => {
+      fetched.push(request.url)
+      return Promise.resolve({ url: request.url, statusCode: 200, body: { kind: 'html', content: '<p>' + 'x'.repeat(200) + '</p>' }, truncated: false })
+    },
+  }
+  const engine = createExplainEngine(fakeCtx({ selection: { llm }, web }), normalizeConfig({ webVerify: { mode: 'on-low-confidence' } }))
+  const result = await engine.explain({ term: 'HTTP' })
+  assert.deepEqual(result.web.sources.map((s) => s.domain), ['zh.wikipedia.org'])
+  assert.ok(result.web.sources.every((s) => /^https?:$/.test(new URL(s.url).protocol)))
+  assert.deepEqual(fetched, ['https://zh.wikipedia.org/wiki/HTTP'], '只抓取安全 URL')
+})
+
+await test('XSS：客户端不再把 source.url 直接塞进 href', async () => {
+  const source = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+  assert.ok(source.includes('safeHttpUrl'), '客户端应有协议白名单')
+  assert.ok(!source.includes('href: source.url'), '不得直接渲染未经校验的 source.url')
+  assert.ok(source.includes("rel: 'noreferrer noopener'"), '保留 rel 属性')
+})
+
+await test('错误信息：只放行输入类错误，其余用兜底文案', () => {
+  const inputErr = new Error('名词过长（上限 80 字符）')
+  inputErr.expose = true
+  assert.equal(publicErrorMessage(inputErr, '解释失败'), '名词过长（上限 80 字符）')
+
+  const internal = new Error('fetch failed: https://api.provider.internal/v1?key=sk-xxx 502')
+  assert.equal(publicErrorMessage(internal, '解释失败，请稍后重试'), '解释失败，请稍后重试', '上游细节不得外发')
+  assert.equal(publicErrorMessage('boom', '解释失败，请稍后重试'), '解释失败，请稍后重试')
+  assert.equal(publicErrorMessage(null, '解释失败，请稍后重试'), '解释失败，请稍后重试')
+})
+
+await test('错误信息：引擎的联网失败 note 不再拼接原始错误', async () => {
+  const llm = scriptedLlm([modelJson({ confidence: 'low' })])
+  const brokenWeb = {
+    search() { throw new Error('provider rate limited at https://search.internal/status?token=abc') },
+    fetch() { throw new Error('unused') },
+  }
+  const engine = createExplainEngine(fakeCtx({ selection: { llm }, web: brokenWeb }), normalizeConfig({ webVerify: { mode: 'on-low-confidence' } }))
+  const { value: result, lines } = await captureLogs(() => engine.explain({ term: 'HTTP' }))
+  assert.equal(result.web.note, '未联网核验（检索失败）')
+  assert.ok(!result.web.note.includes('internal'), 'note 不得泄露上游主机名')
+  assert.ok(lines.some((line) => line.includes('search.internal')), '细节必须留在 Host 日志里，便于排查')
 })
 
 // ── 一句话大白话 ────────────────────────────────────────────────────────
