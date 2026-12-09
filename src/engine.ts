@@ -168,12 +168,6 @@ export interface ExplainEngine {
 /** 中文名词判定，用于选择检索语言。 */
 const HAN = /\p{Script=Han}/u
 
-/** 把任意错误压成一句话。 */
-export function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return typeof error === 'string' ? error : JSON.stringify(error)
-}
-
 /** 组合调用方的 signal 与总超时。 */
 function withDeadline(signal: AbortSignal | undefined, ms: number): AbortSignal {
   const timeout = AbortSignal.timeout(ms)
