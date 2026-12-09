@@ -1,0 +1,25 @@
+# 依赖
+node_modules/
+.pnpm-store/
+
+# 构建/测试产物
+coverage/
+*.tsbuildinfo
+*.log
+*.bak
+*.orig
+*.rej
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/
+.idea/
+
+# 本地环境与私密配置：绝不提交
+.env
+.env.*
+*.pem
+*.key
+*.p12
+credentials*.json

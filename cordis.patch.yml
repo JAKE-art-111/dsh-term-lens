@@ -1,0 +1,30 @@
+# 名词放大镜（term-lens）bundle patch。
+#
+# 这一份文件有两个用途：
+# 1. 作为 `dsh.bundle.patch`，安装 bundle 时由 Plugin Manager 合并进 profile 组合；
+# 2. 作为 `dsh web --patch <本文件>` 的本地调试 overlay（同样是顶层 patch 数组）。
+#
+# 下面的 config 就是插件 Config Schema 的完整默认值，可以只保留想改的字段。
+- insert:
+    - id: term-lens
+      name: '@local/term-lens'
+      config:
+        widget:
+          position: bottom-right      # bottom-right | bottom-left | top-right | top-left
+          opacity: 0.7                # 0.2 – 1，挂件收起态不透明度
+          size: medium                # small | medium | large
+        lang:
+          default: zh-en              # zh-en 中译英 | en-zh 英译中
+        webVerify:
+          mode: 'off'                 # off（默认，最省 token：只在点「联网核验」时联网）| on-low-confidence | always
+          trusted_domains:
+            - wikipedia.org
+            - baike.baidu.com
+            - britannica.com
+            - zhihu.com
+            - developer.mozilla.org
+            - docs.python.org
+            - learn.microsoft.com
+            - developer.apple.com
+        history:
+          max: 10                     # 面板底部保留的最近查询条数（0–50）
